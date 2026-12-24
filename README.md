@@ -8,6 +8,9 @@
   U 校园 AI 版自动化学习助手。把繁琐的题目交给它，把时间还给自己。
 </p>
 
+> [!NOTE]
+> 本仓库是 [YSJohnson/UnipusAI-Helper](https://github.com/YSJohnson/UnipusAI-Helper) 的修改版，在原版基础上新增了 **DeepSeek ASR** 在线语音转写兼容（修改日期：2026-12-24）。依原项目许可证，本修改版继续以 [AGPLv3](LICENSE) 开源。
+
 <p align="center">
   <a href="https://github.com/YSJohnson/UnipusAI-Helper/releases"><img alt="Userscript" src="https://img.shields.io/badge/userscript-v1.0.0--rc.1-007AFF"></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-AGPLv3-blue.svg"></a>
@@ -99,7 +102,7 @@ Edge / Chrome 首次使用需打开 `edge://extensions/`（或 `chrome://extensi
 大模型用于做主观题/开启了AI兜底的选项 建议填写
 
 - **主观题 / AI 兜底**：切到工作台 **「设置」** 页 → 在 **「选择提供商」** 中选用预设（或保持自定义 OpenAI 兼容接口）→ 填写 **接口地址**、**API Key** 与 **模型名称**（也可点击 **「拉取模型清单」** 直接选择）→ 点击 **「测试接口」** 确认连通 → 点击 **「保存配置」**。
-- **按需扩展**：带图题可在「更多模型参数」中开启 **「题目截图答题」** 并搭配多模态模型；听力转写与无样音自由口语可在 **「语音识别与合成 (STT / TTS)」** 中配置在线接口。
+- **按需扩展**：带图题可在「更多模型参数」中开启 **「题目截图答题」** 并搭配多模态模型；听力转写与无样音自由口语可在 **「语音识别与合成 (STT / TTS)」** 中配置在线接口（支持腾讯云 ASR、DeepSeek ASR 与 OpenAI 兼容 Whisper 等）。
 
 ### 2. 进入课程目录页并扫描任务
 

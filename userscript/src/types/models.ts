@@ -231,7 +231,7 @@ export interface GradingRecord {
 }
 
 export type SkipRecordMode = 'off' | 'follow_aloud' | 'all';
-export type SttEngine = 'openai' | 'tencent';
+export type SttEngine = 'openai' | 'tencent' | 'deepseek';
 export type TtsEngine = 'openai' | 'custom' | 'off';
 
 export interface UserConfig {

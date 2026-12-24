@@ -52,7 +52,7 @@ export const DEFAULT_CONFIG: UserConfig = {
   vocab_record_enabled: true,
 };
 
-const STT_ENGINES: readonly SttEngine[] = ['openai', 'tencent'];
+const STT_ENGINES: readonly SttEngine[] = ['openai', 'tencent', 'deepseek'];
 const TTS_ENGINES: readonly TtsEngine[] = ['openai', 'custom', 'off'];
 
 function asRecord(raw: unknown): Record<string, unknown> {

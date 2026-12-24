@@ -65,8 +65,9 @@ Chrome / Edge 需先在扩展详情页打开「允许访问文件 URL」，然�
   设置页内置「测试接口」一键连通性检测。
 - **虚拟麦克风注入**：把题目原声或 TTS 合成音频写入 `MediaStream`，直接喂给网页录音器，
   无需真实麦克风、无需系统级虚拟声卡。
-- **浏览器内在线 STT / TTS**：听力与视频转写走浏览器内的 STT HTTP 接口，主观口语题走
-  TTS（OpenAI 兼容或自定义 HTTP）合成后注入，省去本地 FFmpeg 与 Whisper 安装。
+- **浏览器内在线 STT / TTS**：听力与视频转写走浏览器内的 STT HTTP 接口（支持腾讯云 ASR、
+  DeepSeek ASR、OpenAI 兼容 Whisper / SenseVoice / Groq），主观口语题走 TTS（OpenAI
+  兼容或自定义 HTTP）合成后注入，省去本地 FFmpeg 与 Whisper 安装。
 - **跨页断点续跑**：目录页与播放器页是两次整页加载，运行态写入 `GM_setValue` 会话；
   完成后自动取消勾选，停止后保留剩余选择，重新「批量处理勾选」即从断点继续。
 - **目标正确率控分**：可设置目标正确率与分数阈值，自动在「按答案填」与「故意错几题」
@@ -150,7 +151,7 @@ Chrome / Edge 需先在扩展详情页打开「允许访问文件 URL」，然�
 | 官方答案 | `answer_api_enabled` / `answer_api_host` / `answer_api_secret` / `answer_api_open_id` / `answer_api_timeout` | 官方答案接口（默认开启；Host 留空时使用内置默认 `ucontent.unipus.cn`） |
 | 官方答案 | `answer_api_cache` | 本地缓存命中结果，加速重复题目 |
 | 控分 | `target_accuracy` / `score_threshold` / `record_score_threshold` / `skip_record_mode` | 见上文「目标正确率控分」 |
-| 语音 | `stt_enabled` / `stt_base_url` / `stt_api_key` / `stt_model` | 浏览器内在线语音转写 |
+| 语音 | `stt_enabled` / `stt_engine`(`openai`/`tencent`/`deepseek`) / `stt_base_url` / `stt_api_key` / `stt_model` | 浏览器内在线语音转写：OpenAI 兼容、腾讯云 ASR、DeepSeek ASR（`/v1/tools/asr`，自动识别语种，无需模型名，长音频按 110 秒切片上传） |
 | 语音 | `tts_engine`(`off`/`openai`/`custom`) / `tts_base_url` / `tts_api_key` / `tts_model` / `tts_voice` / `tts_custom_url` | 口语作答合成 |
 | 行为 | `auto_submit` / `video_playback_rate` / `exclude_ungraded` / `vocab_record_enabled` | 自动提交、视频倍速、排除不计分、词汇题逐词录音（关闭=只翻页不录音） |
 | 高级 | `token_full` / `debug_mode` | 手动粘贴登录 token、显示调试日志 |

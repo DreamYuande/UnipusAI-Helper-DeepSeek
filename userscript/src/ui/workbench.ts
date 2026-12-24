@@ -1824,6 +1824,7 @@ export class WorkbenchUI {
     for (const [value, label] of [
       ['', '选择 STT 方案...'],
       ['cloud_tencent', '腾讯云 ASR（推荐，支持防盗链音频）'],
+      ['cloud_deepseek', 'DeepSeek ASR'],
       ['cloud_siliconflow', '硅基流动 SiliconFlow'],
       ['cloud_openai', 'OpenAI'],
       ['cloud_groq', 'Groq'],
@@ -1868,6 +1869,7 @@ export class WorkbenchUI {
       this._selectInput('stt_engine', [
         ['openai', 'OpenAI 兼容 (Whisper)'],
         ['tencent', '腾讯云语音识别 (ASR)'],
+        ['deepseek', 'DeepSeek ASR'],
       ]),
     );
     this._field(
@@ -2687,15 +2689,17 @@ export class WorkbenchUI {
       const sttUrl = String(config.stt_base_url ?? '').toLowerCase();
       sttSelect.value = !config.stt_enabled
         ? 'off'
-        : config.stt_engine === 'tencent'
-          ? 'cloud_tencent'
-          : sttUrl.includes('api.openai.com')
-            ? 'cloud_openai'
-            : sttUrl.includes('api.siliconflow.cn')
-              ? 'cloud_siliconflow'
-              : sttUrl.includes('api.groq.com')
-                ? 'cloud_groq'
-                : '';
+        : config.stt_engine === 'deepseek'
+          ? 'cloud_deepseek'
+          : config.stt_engine === 'tencent'
+            ? 'cloud_tencent'
+            : sttUrl.includes('api.openai.com')
+              ? 'cloud_openai'
+              : sttUrl.includes('api.siliconflow.cn')
+                ? 'cloud_siliconflow'
+                : sttUrl.includes('api.groq.com')
+                  ? 'cloud_groq'
+                  : '';
     }
     const ttsSelect = root.querySelector<HTMLSelectElement>('[data-role="tts-preset"]');
     if (ttsSelect) {
@@ -2722,9 +2726,10 @@ export class WorkbenchUI {
     const sttEngine = (this._fields.get('stt_engine') as HTMLSelectElement | undefined)?.value ?? 'openai';
     const ttsEngine = (this._fields.get('tts_engine') as HTMLSelectElement | undefined)?.value ?? 'off';
     const isTencent = sttEngine === 'tencent';
-    for (const f of ['stt_base_url', 'stt_api_key', 'stt_model']) {
-      this._setFieldRowVisible(f, !isTencent);
-    }
+    const isDeepSeek = sttEngine === 'deepseek';
+    this._setFieldRowVisible('stt_base_url', !isTencent);
+    this._setFieldRowVisible('stt_api_key', !isTencent);
+    this._setFieldRowVisible('stt_model', !isTencent && !isDeepSeek);
     for (const f of [
       'stt_tencent_app_id',
       'stt_tencent_secret_id',
@@ -2896,6 +2901,10 @@ export class WorkbenchUI {
       cloud_tencent: {
         patch: { stt_enabled: true, stt_engine: 'tencent', stt_tencent_engine_type: '16k_en' },
         note: '已切换腾讯云 ASR（请填写 AppID / SecretId / SecretKey）',
+      },
+      cloud_deepseek: {
+        patch: { stt_enabled: true, stt_engine: 'deepseek', stt_base_url: 'https://api.deepseek.com/v1', stt_model: '' },
+        note: '已切换 DeepSeek ASR（请填写 STT Key，自动识别语种，无需模型名）',
       },
       cloud_siliconflow: {
         patch: { stt_enabled: true, stt_engine: 'openai', stt_base_url: 'https://api.siliconflow.cn/v1', stt_model: 'FunAudioLLM/SenseVoiceSmall' },

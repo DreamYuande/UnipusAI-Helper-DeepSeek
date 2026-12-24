@@ -26,7 +26,12 @@ import {
   stripGivenPrefix,
 } from '../src/core/answerParser';
 import { VocabularyStore, PromptBuilder, OpenAICompatibleClient, type AiTransport } from '../src/api/aiClient';
-import { AudioTranscriber, SpeechSynthesizer, type SpeechTransport } from '../src/api/speechApi';
+import {
+  AudioTranscriber,
+  SpeechSynthesizer,
+  decodeAudioToWav16kChunks,
+  type SpeechTransport,
+} from '../src/api/speechApi';
 import { QuestionType, type Question } from '../src/types/models';
 
 // --------------------------------------------------------------------------- //
@@ -1189,6 +1194,231 @@ describe('AudioTranscriber', () => {
     expect(calls).toHaveLength(2);
     expect(calls[1].url).toContain('https://asr.cloud.tencent.com/asr/flash/v1/1250001?');
     expect(calls[1].url).toContain('voice_format=mp3');
+  });
+
+  it('transcribes DeepSeek ASR chunks via /v1/tools/asr with only the file field', async () => {
+    const calls: Array<Parameters<SpeechTransport>[0]> = [];
+    const decoded: ArrayBuffer[] = [];
+    let postCount = 0;
+    const transport: SpeechTransport = async (request) => {
+      calls.push(request);
+      if (request.method === 'GET') {
+        return { status: 200, text: '', response: new Uint8Array([1, 2, 3]).buffer };
+      }
+      postCount += 1;
+      return {
+        status: 200,
+        text: JSON.stringify({ request_id: `r${postCount}`, text: postCount === 1 ? '  hello ' : ' 世界 ', duration_ms: 1000 }),
+      };
+    };
+    const transcriber = new AudioTranscriber(
+      {
+        stt_enabled: true,
+        stt_engine: 'deepseek',
+        stt_base_url: 'https://api.deepseek.com',
+        stt_api_key: 'ds-key',
+        stt_model: 'ignored-model',
+      },
+      {
+        transport,
+        decodeAudioChunks: async (bytes) => {
+          decoded.push(bytes);
+          return [new Uint8Array([1]).buffer, new Uint8Array([2]).buffer];
+        },
+      },
+    );
+    expect(transcriber.enabled).toBe(true);
+
+    await expect(transcriber.transcribe('https://cdn.test/clip.mp3#t=2')).resolves.toBe(
+      'hello 世界',
+    );
+    expect(decoded).toHaveLength(1);
+    expect(decoded[0].byteLength).toBe(3);
+    expect(calls).toHaveLength(3);
+    expect(calls[0]).toMatchObject({
+      url: 'https://cdn.test/clip.mp3',
+      method: 'GET',
+      responseType: 'arraybuffer',
+      headers: { Referer: 'https://ucontent.unipus.cn/' },
+    });
+    for (const post of calls.slice(1)) {
+      expect(post.method).toBe('POST');
+      expect(post.url).toBe('https://api.deepseek.com/v1/tools/asr');
+      expect(post.headers.Authorization).toBe('Bearer ds-key');
+      expect(post.data).toBeInstanceOf(FormData);
+      const form = post.data as FormData;
+      expect([...form.keys()]).toEqual(['file']);
+      const file = form.get('file') as File;
+      expect(file.name).toBe('audio.wav');
+      expect(file.type).toBe('audio/wav');
+      expect(file.size).toBeLessThan(8 * 1024 * 1024);
+    }
+    expect(postCount).toBe(2);
+  });
+
+  it('normalizes DeepSeek ASR base URLs ending with /v1 and defaults to the official host', async () => {
+    const seenUrls: string[] = [];
+    const transport: SpeechTransport = async (request) => {
+      if (request.method === 'GET') {
+        return { status: 200, text: '', response: new Uint8Array([1]).buffer };
+      }
+      seenUrls.push(request.url);
+      return { status: 200, text: JSON.stringify({ text: 'ok' }) };
+    };
+    const make = (stt_base_url: string) =>
+      new AudioTranscriber(
+        { stt_enabled: true, stt_engine: 'deepseek', stt_base_url, stt_api_key: 'k' },
+        {
+          transport,
+          decodeAudioChunks: async () => [new Uint8Array([1]).buffer],
+        },
+      );
+
+    await expect(make('https://api.deepseek.com/v1/').transcribe('https://a.test/1.mp3')).resolves.toBe('ok');
+    await expect(make('https://proxy.test/custom/v1').transcribe('https://a.test/2.mp3')).resolves.toBe('ok');
+    await expect(make('').transcribe('https://a.test/3.mp3')).resolves.toBe('ok');
+    expect(seenUrls).toEqual([
+      'https://api.deepseek.com/v1/tools/asr',
+      'https://proxy.test/custom/v1/tools/asr',
+      'https://api.deepseek.com/v1/tools/asr',
+    ]);
+  });
+
+  it('retries DeepSeek ASR on 429/503/504/408 and aborts on non-retryable errors', async () => {
+    const sleeps: number[] = [];
+    let postCount = 0;
+    const retryTransport: SpeechTransport = async (request) => {
+      if (request.method === 'GET') {
+        return { status: 200, text: '', response: new Uint8Array([1]).buffer };
+      }
+      postCount += 1;
+      if (postCount === 1) return { status: 503, text: 'service busy' };
+      if (postCount === 2) return { status: 429, text: 'rate limited' };
+      return { status: 200, text: JSON.stringify({ text: 'retried ok' }) };
+    };
+    const transcriber = new AudioTranscriber(
+      { stt_enabled: true, stt_engine: 'deepseek', stt_api_key: 'k' },
+      {
+        transport: retryTransport,
+        sleepFn: async (ms) => {
+          sleeps.push(ms);
+        },
+        decodeAudioChunks: async () => [new Uint8Array([1]).buffer],
+      },
+    );
+    await expect(transcriber.transcribe('https://a.test/retry.mp3')).resolves.toBe('retried ok');
+    expect(postCount).toBe(3);
+    expect(sleeps).toEqual([1200, 2400]);
+
+    const logs: string[] = [];
+    let badPostCount = 0;
+    const badTransport: SpeechTransport = async (request) => {
+      if (request.method === 'GET') {
+        return { status: 200, text: '', response: new Uint8Array([1]).buffer };
+      }
+      badPostCount += 1;
+      return { status: 400, text: JSON.stringify({ error: { message: 'invalid audio format' } }) };
+    };
+    const failing = new AudioTranscriber(
+      { stt_enabled: true, stt_engine: 'deepseek', stt_api_key: 'k' },
+      {
+        transport: badTransport,
+        log: (message) => logs.push(message),
+        decodeAudioChunks: async () => [new Uint8Array([1]).buffer],
+      },
+    );
+    await expect(failing.transcribe('https://a.test/bad.mp3')).resolves.toBe('');
+    expect(badPostCount).toBe(1);
+    expect(logs.join('\n')).toContain('HTTP 400');
+    expect(logs.join('\n')).toContain('invalid audio format');
+    expect(failing.transcriptCache.size).toBe(0);
+  });
+
+  it('keeps DeepSeek ASR disabled without an API key and rejects empty audio chunks', async () => {
+    const noKey = new AudioTranscriber(
+      { stt_enabled: true, stt_engine: 'deepseek', stt_api_key: '   ' },
+      { transport: async () => { throw new Error('should not be called'); } },
+    );
+    expect(noKey.enabled).toBe(false);
+    await expect(noKey.transcribe('https://a.test/x.mp3')).resolves.toBe('');
+
+    const calls: Array<Parameters<SpeechTransport>[0]> = [];
+    const emptyAudio = new AudioTranscriber(
+      { stt_enabled: true, stt_engine: 'deepseek', stt_api_key: 'k' },
+      {
+        transport: async (request) => {
+          calls.push(request);
+          return { status: 200, text: '', response: new Uint8Array([1]).buffer };
+        },
+        decodeAudioChunks: async () => [],
+      },
+    );
+    await expect(emptyAudio.transcribe('https://a.test/empty.mp3')).resolves.toBe('');
+    expect(calls).toHaveLength(1);
+    expect(calls[0].method).toBe('GET');
+  });
+
+  it('splits long DeepSeek audio into 16kHz mono PCM WAV chunks under 8 MiB', async () => {
+    const globals = globalThis as unknown as Record<string, unknown>;
+    const originalAudioContext = globals.AudioContext;
+    const originalOffline = globals.OfflineAudioContext;
+    const rendered: Array<{ length: number; rate: number; offset: number; duration: number }> = [];
+
+    class FakeAudioContext {
+      async decodeAudioData(): Promise<unknown> {
+        return { duration: 250 };
+      }
+      async close(): Promise<void> {}
+    }
+    class FakeOfflineAudioContext {
+      constructor(
+        readonly channels: number,
+        readonly length: number,
+        readonly rate: number,
+      ) {}
+      createBufferSource(): unknown {
+        return {
+          buffer: null,
+          connect: () => undefined,
+          start: (_when: number, offset: number, duration: number) => {
+            rendered.push({ length: this.length, rate: this.rate, offset, duration });
+          },
+        };
+      }
+      async startRendering(): Promise<unknown> {
+        return { getChannelData: () => new Float32Array(this.length) };
+      }
+    }
+
+    globals.AudioContext = FakeAudioContext;
+    globals.OfflineAudioContext = FakeOfflineAudioContext;
+    try {
+      const chunks = await decodeAudioToWav16kChunks(new ArrayBuffer(8));
+      expect(rendered).toEqual([
+        { length: 1_760_000, rate: 16000, offset: 0, duration: 110 },
+        { length: 1_760_000, rate: 16000, offset: 110, duration: 110 },
+        { length: 480_000, rate: 16000, offset: 220, duration: 30 },
+      ]);
+      expect(chunks).toHaveLength(3);
+      for (const chunk of chunks) {
+        expect(chunk.byteLength).toBeLessThan(8 * 1024 * 1024);
+        const view = new DataView(chunk);
+        const tag = (offset: number): string =>
+          String.fromCharCode(...new Uint8Array(chunk, offset, 4));
+        expect(tag(0)).toBe('RIFF');
+        expect(tag(8)).toBe('WAVE');
+        expect(view.getUint16(22, true)).toBe(1);
+        expect(view.getUint32(24, true)).toBe(16000);
+        expect(view.getUint16(34, true)).toBe(16);
+        expect(view.getUint32(40, true)).toBe(view.getUint32(4, true) - 36);
+      }
+      expect(chunks[0].byteLength).toBe(44 + 1_760_000 * 2);
+    } finally {
+      if (originalAudioContext === undefined) delete globals.AudioContext;
+      else globals.AudioContext = originalAudioContext;
+      if (originalOffline === undefined) delete globals.OfflineAudioContext;
+      else globals.OfflineAudioContext = originalOffline;
+    }
   });
 });
 

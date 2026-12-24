@@ -1,6 +1,7 @@
 /**
  * 浏览器侧语音能力：
- * - `AudioTranscriber`：下载页面音频 → 上传到 OpenAI 兼容 `/audio/transcriptions`；
+ * - `AudioTranscriber`：下载页面音频 → 上传到 OpenAI 兼容 `/audio/transcriptions`、
+ *   腾讯云 ASR 或 DeepSeek ASR（`/v1/tools/asr`，浏览器端转 16kHz 单声道 WAV 分片）；
  * - `SpeechSynthesizer`：OpenAI 兼容 `/audio/speech` 或自定义 TTS URL。
  *
  * 两者都通过可注入的 transport 工作，Vitest 下无需网络；未配置/失败时返回
@@ -38,6 +39,7 @@ export interface SpeechDeps {
   pollIntervalMs?: number;
   maxPollAttempts?: number;
   decodeMp4ToWav?: (mp4Buffer: ArrayBuffer) => Promise<ArrayBuffer>;
+  decodeAudioChunks?: (audioBuffer: ArrayBuffer) => Promise<ArrayBuffer[]>;
 }
 
 export interface SynthDeps {
@@ -47,6 +49,12 @@ export interface SynthDeps {
 }
 
 const AUDIO_REFERER = 'https://ucontent.unipus.cn/';
+
+const DEEPSEEK_ASR_DEFAULT_BASE = 'https://api.deepseek.com';
+const DEEPSEEK_ASR_SEGMENT_SECONDS = 110;
+const DEEPSEEK_ASR_MAX_ATTEMPTS = 3;
+const DEEPSEEK_ASR_RETRY_DELAY_MS = 1200;
+const DEEPSEEK_ASR_RETRYABLE = new Set([408, 429, 503, 504]);
 
 function defaultSpeechTransport(): SpeechTransport {
   return async (request) => {
@@ -237,10 +245,12 @@ function cleanTencentRecResult(raw: unknown): string {
     .trim();
 }
 
-/**
- * 浏览器原生抽取 MP4 音轨并重采样为 16kHz 单声道 16-bit PCM WAV。
- */
-export async function mp4BufferToWav16k(mp4Buffer: ArrayBuffer): Promise<ArrayBuffer> {
+const WAV16K_SAMPLE_RATE = 16000;
+
+function webAudioConstructors(): {
+  AudioCtx: typeof AudioContext;
+  OfflineCtx: typeof OfflineAudioContext;
+} {
   const win = globalThis as unknown as {
     AudioContext?: typeof AudioContext;
     webkitAudioContext?: typeof AudioContext;
@@ -249,28 +259,22 @@ export async function mp4BufferToWav16k(mp4Buffer: ArrayBuffer): Promise<ArrayBu
   const AudioCtx = win.AudioContext ?? win.webkitAudioContext;
   const OfflineCtx = win.OfflineAudioContext;
   if (!AudioCtx || !OfflineCtx) {
-    throw new Error('当前浏览器不支持 Web Audio API 抽取 MP4 音轨');
+    throw new Error('当前浏览器不支持 Web Audio API 解码音频');
   }
+  return { AudioCtx, OfflineCtx };
+}
 
+async function decodeAudioBuffer(audioBytes: ArrayBuffer): Promise<AudioBuffer> {
+  const { AudioCtx } = webAudioConstructors();
   const audioCtx = new AudioCtx();
-  let decoded: AudioBuffer;
   try {
-    decoded = await audioCtx.decodeAudioData(mp4Buffer);
+    return await audioCtx.decodeAudioData(audioBytes);
   } finally {
     await audioCtx.close().catch(() => undefined);
   }
+}
 
-  const targetRate = 16000;
-  const targetLength = Math.max(1, Math.ceil(decoded.duration * targetRate));
-  const offlineCtx = new OfflineCtx(1, targetLength, targetRate);
-  const source = offlineCtx.createBufferSource();
-  source.buffer = decoded;
-  source.connect(offlineCtx.destination);
-  source.start(0);
-
-  const rendered = await offlineCtx.startRendering();
-  const samples = rendered.getChannelData(0);
-
+function encodeWav16k(samples: Float32Array, targetRate = WAV16K_SAMPLE_RATE): ArrayBuffer {
   const wavBuffer = new ArrayBuffer(44 + samples.length * 2);
   const view = new DataView(wavBuffer);
   const writeAscii = (offset: number, value: string): void => {
@@ -301,6 +305,55 @@ export async function mp4BufferToWav16k(mp4Buffer: ArrayBuffer): Promise<ArrayBu
   return wavBuffer;
 }
 
+async function renderWav16kChunk(
+  decoded: AudioBuffer,
+  startSeconds: number,
+  durationSeconds: number,
+  targetRate = WAV16K_SAMPLE_RATE,
+): Promise<ArrayBuffer> {
+  const { OfflineCtx } = webAudioConstructors();
+  const targetLength = Math.max(1, Math.ceil(durationSeconds * targetRate));
+  const offlineCtx = new OfflineCtx(1, targetLength, targetRate);
+  const source = offlineCtx.createBufferSource();
+  source.buffer = decoded;
+  source.connect(offlineCtx.destination);
+  source.start(0, startSeconds, durationSeconds);
+  const rendered = await offlineCtx.startRendering();
+  return encodeWav16k(rendered.getChannelData(0), targetRate);
+}
+
+/**
+ * 浏览器原生抽取 MP4 音轨并重采样为 16kHz 单声道 16-bit PCM WAV。
+ */
+export async function mp4BufferToWav16k(mp4Buffer: ArrayBuffer): Promise<ArrayBuffer> {
+  const decoded = await decodeAudioBuffer(mp4Buffer);
+  return renderWav16kChunk(decoded, 0, decoded.duration, WAV16K_SAMPLE_RATE);
+}
+
+/**
+ * 浏览器端解码音频并切成多段 16kHz 单声道 16-bit PCM WAV，
+ * 供 DeepSeek ASR（单请求最长 120 秒、8 MiB）分片上传。
+ */
+export async function decodeAudioToWav16kChunks(
+  audioBytes: ArrayBuffer,
+  chunkSeconds = DEEPSEEK_ASR_SEGMENT_SECONDS,
+): Promise<ArrayBuffer[]> {
+  const decoded = await decodeAudioBuffer(audioBytes);
+  const duration = Number.isFinite(decoded.duration) ? decoded.duration : 0;
+  if (duration <= 0) return [];
+  const step =
+    Number.isFinite(chunkSeconds) && chunkSeconds > 0
+      ? chunkSeconds
+      : DEEPSEEK_ASR_SEGMENT_SECONDS;
+  const chunks: ArrayBuffer[] = [];
+  for (let offset = 0; offset < duration; offset += step) {
+    const length = Math.min(step, duration - offset);
+    if (length <= 0) continue;
+    chunks.push(await renderWav16kChunk(decoded, offset, length, WAV16K_SAMPLE_RATE));
+  }
+  return chunks;
+}
+
 export class AudioTranscriber {
   readonly transcriptCache: Map<string, string>;
   readonly enabled: boolean;
@@ -311,6 +364,7 @@ export class AudioTranscriber {
   private readonly _pollIntervalMs: number;
   private readonly _maxPollAttempts: number;
   private readonly _decodeMp4ToWav: (mp4Buffer: ArrayBuffer) => Promise<ArrayBuffer>;
+  private readonly _decodeAudioChunks: (audioBuffer: ArrayBuffer) => Promise<ArrayBuffer[]>;
 
   constructor(config: Partial<UserConfig>, deps: SpeechDeps = {}) {
     this._config = config;
@@ -321,6 +375,7 @@ export class AudioTranscriber {
     this._pollIntervalMs = deps.pollIntervalMs ?? 2000;
     this._maxPollAttempts = deps.maxPollAttempts ?? 90;
     this._decodeMp4ToWav = deps.decodeMp4ToWav ?? mp4BufferToWav16k;
+    this._decodeAudioChunks = deps.decodeAudioChunks ?? decodeAudioToWav16kChunks;
 
     const engine = config.stt_engine ?? 'openai';
     if (engine === 'tencent') {
@@ -329,6 +384,8 @@ export class AudioTranscriber {
           String(config.stt_tencent_secret_id ?? '').trim() &&
           String(config.stt_tencent_secret_key ?? '').trim(),
       );
+    } else if (engine === 'deepseek') {
+      this.enabled = Boolean(config.stt_enabled && String(config.stt_api_key ?? '').trim());
     } else {
       this.enabled = Boolean(
         config.stt_enabled &&
@@ -387,10 +444,13 @@ export class AudioTranscriber {
     }
 
     try {
+      const engine = this._config.stt_engine ?? 'openai';
       const text =
-        (this._config.stt_engine ?? 'openai') === 'tencent'
+        engine === 'tencent'
           ? await this._transcribeTencent(key, language)
-          : await this._transcribeOpenAI(key, language);
+          : engine === 'deepseek'
+            ? await this._transcribeDeepSeek(key)
+            : await this._transcribeOpenAI(key, language);
 
       if (!text) {
         this._log('       音频转写为空');
@@ -625,6 +685,85 @@ export class AudioTranscriber {
     }
 
     return await this._transcribeTencentByUrl(mediaUrl, engineType, secretId, secretKey);
+  }
+
+  private _deepseekAsrUrl(): string {
+    const base = baseUrlOf(this._config.stt_base_url) || DEEPSEEK_ASR_DEFAULT_BASE;
+    return /\/v1$/i.test(base) ? `${base}/tools/asr` : `${base}/v1/tools/asr`;
+  }
+
+  private _buildDeepSeekFormData(wavBytes: ArrayBuffer): FormData {
+    if (typeof FormData === 'undefined') {
+      throw new Error('当前环境不支持 multipart/form-data');
+    }
+    const form = new FormData();
+    const blob =
+      typeof Blob !== 'undefined'
+        ? new Blob([wavBytes], { type: 'audio/wav' })
+        : (wavBytes as unknown as Blob);
+    form.append('file', blob, 'audio.wav');
+    return form;
+  }
+
+  /** 上传单个 WAV 分片；成功返回文本（可为空串），失败返回 null。 */
+  private async _transcribeDeepSeekChunk(wavBytes: ArrayBuffer): Promise<string | null> {
+    const url = this._deepseekAsrUrl();
+    const headers = authHeaders(this._config.stt_api_key);
+    for (let attempt = 0; attempt < DEEPSEEK_ASR_MAX_ATTEMPTS; attempt += 1) {
+      const response = await this._transport({
+        url,
+        method: 'POST',
+        headers,
+        data: this._buildDeepSeekFormData(wavBytes),
+        timeout: 120,
+      });
+      if (response.status >= 200 && response.status < 300) {
+        try {
+          const payload = JSON.parse(response.text) as { text?: unknown };
+          return typeof payload.text === 'string' ? payload.text.trim() : '';
+        } catch {
+          this._log('       DeepSeek ASR 识别失败（响应不是 JSON）');
+          return null;
+        }
+      }
+      if (DEEPSEEK_ASR_RETRYABLE.has(response.status) && attempt + 1 < DEEPSEEK_ASR_MAX_ATTEMPTS) {
+        const delayMs = DEEPSEEK_ASR_RETRY_DELAY_MS * (attempt + 1);
+        this._log(
+          `       DeepSeek ASR 返回 HTTP ${response.status}，${delayMs}ms 后重试（${attempt + 1}/${DEEPSEEK_ASR_MAX_ATTEMPTS - 1}）`,
+        );
+        await this._sleep(delayMs);
+        continue;
+      }
+      const summary = errorSummaryFromText(decodeErrorText(response));
+      this._log(
+        `       DeepSeek ASR 识别失败（HTTP ${response.status}${summary ? `：${summary}` : ''}）`,
+      );
+      return null;
+    }
+    return null;
+  }
+
+  private async _transcribeDeepSeek(mediaUrl: string): Promise<string> {
+    const audioBytes = await this._download(mediaUrl);
+    if (!audioBytes) {
+      this._log('       下载音频失败');
+      return '';
+    }
+    const chunks = await this._decodeAudioChunks(audioBytes);
+    if (!chunks.length) {
+      this._log('       音频为空，跳过 DeepSeek ASR');
+      return '';
+    }
+    const texts: string[] = [];
+    for (let index = 0; index < chunks.length; index += 1) {
+      if (chunks.length > 1) {
+        this._log(`       DeepSeek ASR 分片识别 ${index + 1}/${chunks.length}`);
+      }
+      const text = await this._transcribeDeepSeekChunk(chunks[index]);
+      if (text === null) return '';
+      if (text) texts.push(text);
+    }
+    return texts.join(' ').replace(/\s+/g, ' ').trim();
   }
 }
 

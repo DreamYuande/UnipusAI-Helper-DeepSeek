@@ -5837,6 +5837,7 @@ describe('AppRunner · v3 content iframe readiness', () => {
     expect([...sttPreset.options].map((option) => option.value)).toEqual([
       '',
       'cloud_tencent',
+      'cloud_deepseek',
       'cloud_siliconflow',
       'cloud_openai',
       'cloud_groq',
@@ -5849,11 +5850,23 @@ describe('AppRunner · v3 content iframe readiness', () => {
     expect(shadow.querySelector('[data-field="stt_tencent_app_id"]')!.closest<HTMLElement>('.uph-field')!.hidden).toBe(false);
     expect(shadow.querySelector('[data-field="stt_base_url"]')!.closest<HTMLElement>('.uph-field')!.hidden).toBe(true);
 
+    sttPreset.value = 'cloud_deepseek';
+    sttPreset.dispatchEvent(new win.Event('change', { bubbles: true }));
+    expect(field('stt_enabled').checked).toBe(true);
+    expect(field('stt_engine').value).toBe('deepseek');
+    expect(field('stt_base_url').value).toBe('https://api.deepseek.com/v1');
+    expect(field('stt_model').value).toBe('');
+    expect(sttPreset.value).toBe('cloud_deepseek');
+    expect(shadow.querySelector('[data-field="stt_model"]')!.closest<HTMLElement>('.uph-field')!.hidden).toBe(true);
+    expect(shadow.querySelector('[data-field="stt_base_url"]')!.closest<HTMLElement>('.uph-field')!.hidden).toBe(false);
+    expect(shadow.querySelector('[data-field="stt_tencent_app_id"]')!.closest<HTMLElement>('.uph-field')!.hidden).toBe(true);
+
     sttPreset.value = 'cloud_siliconflow';
     sttPreset.dispatchEvent(new win.Event('change', { bubbles: true }));
     expect(field('stt_enabled').checked).toBe(true);
     expect(field('stt_engine').value).toBe('openai');
     expect(field('stt_base_url').value).toBe('https://api.siliconflow.cn/v1');
+    expect(shadow.querySelector('[data-field="stt_model"]')!.closest<HTMLElement>('.uph-field')!.hidden).toBe(false);
     expect(sttPreset.value).toBe('cloud_siliconflow');
     expect(shadow.querySelector('[data-field="stt_tencent_app_id"]')!.closest<HTMLElement>('.uph-field')!.hidden).toBe(true);
 
